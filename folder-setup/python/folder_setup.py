@@ -36,6 +36,13 @@ always prints a validation report (current tree + permission audit +
 storage-location check + proposed folder/upload changes); it only writes to
 Synapse if CONFIG["dry_run"] is False and there are no ERROR-level issues.
 
+Reading is scoped to what the plan touches (CONFIG["audit_scope"]), so pointing
+root_syn_id at a large shared container does not cost a recursive walk of every
+unrelated study underneath it. Nested structures are created in a single run
+with the "tree" action - each folder is created before its children and its new
+ID becomes the parent for the level below, so intermediate IDs never have to be
+known up front.
+
 On security:
   - All Synapse API traffic goes over HTTPS by default; login_once() asserts
     this rather than assuming it, since Sage IT has had to fix at least one
@@ -92,15 +99,38 @@ CONFIG = {
     # module docstring's "On security" section.
     "external_storage_confirmed": False,
 
+    # How much of the tree to read and permission-audit.
+    #   "plan" (default): only the entities folder_plan/upload_plan actually touch,
+    #       plus their subtrees. Use this when root_syn_id is a large shared
+    #       container - auditing every unrelated study under it is slow, makes
+    #       thousands of REST calls, and buries this ticket's findings in noise.
+    #   "root": the entire subtree under root_syn_id. Only appropriate when
+    #       root_syn_id is already scoped to one study.
+    "audit_scope": "plan",
+
     # Declarative desired-state folder operations under root_syn_id. Each item is one of:
     #   {"action": "ensure",  "parent": "syn...", "name": "..."}                 - create if missing
+    #   {"action": "tree",    "parent": "syn...", "tree": {...}}                 - create a NESTED
+    #       structure in one pass. Keys are folder names; a value of None (or {})
+    #       means "leaf". Each folder is created before its children, and the new
+    #       folder's ID becomes the parent for the level below, so you do NOT need
+    #       to know the intermediate IDs in advance. Idempotent: a level that
+    #       already exists is reused, not duplicated.
     #   {"action": "rename",  "target": "syn...", "name": "..."}                 - rename in place
     #   {"action": "move",    "target": "syn...", "new_parent": "syn..."}        - reparent
     #   {"action": "remove",  "target": "syn..."}                                - delete, only if empty
     # Fill this in once the contributor responds about the folder structure they need.
     "folder_plan": [
         # {"action": "ensure", "parent": "syn00000000", "name": "example_folder_1"},
-        # {"action": "ensure", "parent": "syn00000000", "name": "example_folder_2"},
+        # {"action": "tree", "parent": "syn00000000", "tree": {
+        #     "example_study": {
+        #         "example_public_folder": None,
+        #         "example_private_folder": {
+        #             "example_subfolder_1": None,
+        #             "example_subfolder_2": None,
+        #         },
+        #     },
+        # }},
     ],
 
     # Files to upload once target folders exist. Each item:
@@ -180,17 +210,25 @@ def _log_action(ticket_id, action, **fields):
 # Tree + permission audit
 # ==============================================================================
 
-def get_subtree(syn, root_id):
+def get_subtree(syn, root_id, max_depth=None):
     """
     Recursively walk a Synapse container and return a tree dict:
     {"id", "name", "type", "children": [...], "file_count"}. Makes no
     assumption about depth or naming - just reports what's actually there.
+
+    max_depth limits how far down to walk (0 = this entity only, None =
+    unlimited). Always pass a bound, or scope root_id tightly, when the root
+    could be a large shared container.
     """
     root = syn.get(root_id, downloadFile=False)
     node = {"id": root_id, "name": root.name, "type": type(root).__name__, "children": [], "file_count": 0}
+    if max_depth is not None and max_depth <= 0:
+        node["truncated"] = True
+        return node
     for child in syn.getChildren(root_id):
         if child["type"] == "org.sagebionetworks.repo.model.Folder":
-            node["children"].append(get_subtree(syn, child["id"]))
+            node["children"].append(
+                get_subtree(syn, child["id"], None if max_depth is None else max_depth - 1))
         else:
             node["file_count"] += 1
     return node
@@ -200,6 +238,8 @@ def print_tree(node, indent=0):
     label = f"{node['name']} ({node['id']})"
     if node["file_count"]:
         label += f" - {node['file_count']} file(s)"
+    if node.get("truncated"):
+        label += " - [not expanded]"
     print("  " * indent + label)
     for child in node["children"]:
         print_tree(child, indent + 1)
@@ -259,16 +299,21 @@ def get_acl(syn, entity_id):
     return benefactor_id, acl
 
 
-def audit_permissions(syn, root_id, expect_private=True):
+def audit_permissions(syn, root_id, expect_private=True, max_depth=None):
     """
     Walk the subtree under root_id and flag any folder whose effective ACL grants
     READ/DOWNLOAD to PUBLIC or AUTHENTICATED_USERS - i.e. any folder that isn't
     actually private, when expect_private is True. Returns a list of issue dicts
     (column/level/value/message, matching the other tool's report format).
+
+    max_depth bounds the walk (0 = check root_id's own ACL and stop, None =
+    unlimited). This costs two REST calls per folder visited, so an unbounded
+    walk of a large shared container is expensive - bound it, or point root_id
+    at a single study.
     """
     issues = []
 
-    def _walk(entity_id, name):
+    def _walk(entity_id, name, depth):
         benefactor_id, acl = get_acl(syn, entity_id)
         for ra in acl.get("resourceAccess", []):
             if ra["principalId"] in _BROAD_PRINCIPAL_IDS and _EXPOSING_ACCESS_TYPES & set(ra["accessType"]):
@@ -279,11 +324,13 @@ def audit_permissions(syn, root_id, expect_private=True):
                     "message": f"{principal} has {sorted(_EXPOSING_ACCESS_TYPES & set(ra['accessType']))} "
                                f"via benefactor {benefactor_id} - {SOP_NOTES['staging_private']}",
                 })
+        if max_depth is not None and depth >= max_depth:
+            return
         for child in syn.getChildren(entity_id):
             if child["type"] == "org.sagebionetworks.repo.model.Folder":
-                _walk(child["id"], child["name"])
+                _walk(child["id"], child["name"], depth + 1)
 
-    _walk(root_id, root_id)
+    _walk(root_id, root_id, 0)
     return issues
 
 
@@ -329,74 +376,158 @@ def audit_storage_locations(syn, folder_ids, external_storage_confirmed):
 
 
 # ==============================================================================
-# Folder plan (create/rename/move/remove)
+# Folder plan (create/rename/move/remove/tree)
+#
+# Planning uses TARGETED lookups (one getChildren per parent actually named by
+# the plan), never a full recursive walk of root_syn_id. Pointing this script at
+# a large shared container must not cost a scan of every unrelated study in it.
 # ==============================================================================
 
-def plan_folder_changes(tree, folder_plan):
+def list_child_folders(syn, parent_id, cache=None):
+    """Return {name: child_dict} for the immediate Folder children of parent_id."""
+    if cache is not None and parent_id in cache:
+        return cache[parent_id]
+    children = {c["name"]: c for c in syn.getChildren(parent_id, includeTypes=["folder"])}
+    if cache is not None:
+        cache[parent_id] = children
+    return children
+
+
+def is_empty_container(syn, entity_id):
+    """True if entity_id has no children of any type. Streams - stops at the first child."""
+    for _ in syn.getChildren(entity_id):
+        return False
+    return True
+
+
+def plan_tree(syn, parent_id, tree, cache):
     """
-    Resolve folder_plan against the current tree. Returns (ops, issues):
-    ops is the list of concrete actions to apply (in order), issues is a list of
-    ERROR/WARNING dicts (e.g. "remove" targeting a non-empty folder).
+    Expand a nested {name: subtree_or_None} spec into a depth-first, pre-order list
+    of 'ensure' ops covering only the folders that are actually MISSING.
+
+    Each op names its parent one of two ways:
+      "parent"      - a concrete syn ID, when the parent already exists
+      "parent_path" - the slash-joined path of a folder created earlier in this
+                      same list, resolved at apply time
+    A folder that already exists is reused, and its real ID is handed to the level
+    below, which is what makes the whole thing idempotent and re-runnable.
     """
     ops = []
+
+    def _walk(node, parent, path_prefix):
+        if not node:
+            return
+        for name, children in node.items():
+            path = f"{path_prefix}/{name}" if path_prefix else name
+            existing = list_child_folders(syn, parent, cache).get(name) if parent else None
+            if existing is not None:
+                _walk(children, existing["id"], path)
+                continue
+            op = {"action": "ensure", "name": name, "path": path}
+            if parent:
+                op["parent"] = parent
+            else:
+                op["parent_path"] = path_prefix
+            ops.append(op)
+            # Children of a folder that does not exist yet cannot exist either.
+            _walk(children, None, path)
+
+    _walk(tree, parent_id, "")
+    return ops
+
+
+def plan_folder_changes(syn, folder_plan, cache=None):
+    """
+    Resolve folder_plan against what is actually in Synapse. Returns (ops, issues):
+    ops is the list of concrete actions to apply, in order; issues is a list of
+    ERROR/WARNING dicts (e.g. "remove" targeting a non-empty folder).
+    """
+    cache = {} if cache is None else cache
+    ops = []
     issues = []
-    name_index = {}  # (parent_id, name) -> node, populated as we go so "ensure" is idempotent
 
-    def index_children(node):
-        for child in node["children"]:
-            name_index[(node["id"], child["name"])] = child
-            index_children(child)
+    def _err(step, message):
+        issues.append({"column": "folder_plan", "level": "ERROR", "value": step, "message": message})
 
-    index_children(tree)
+    def _get(entity_id):
+        try:
+            return syn.get(entity_id, downloadFile=False)
+        except Exception:
+            return None
 
     for step in folder_plan:
-        action = step["action"]
+        action = step.get("action")
         if action == "ensure":
-            key = (step["parent"], step["name"])
-            if key in name_index:
+            if step["name"] in list_child_folders(syn, step["parent"], cache):
                 continue  # already exists - nothing to do
-            ops.append(step)
+            ops.append({**step, "path": step["name"]})
+        elif action == "tree":
+            if _get(step["parent"]) is None:
+                _err(step, f"tree parent {step['parent']} not found")
+                continue
+            ops.extend(plan_tree(syn, step["parent"], step["tree"], cache))
         elif action == "rename":
-            target = _find_by_id(tree, step["target"])
-            if target is None:
-                issues.append({"column": "folder_plan", "level": "ERROR", "value": step,
-                                "message": f"rename target {step['target']} not found under root"})
+            if _get(step["target"]) is None:
+                _err(step, f"rename target {step['target']} not found")
                 continue
             ops.append(step)
         elif action == "move":
-            target = _find_by_id(tree, step["target"])
-            if target is None:
-                issues.append({"column": "folder_plan", "level": "ERROR", "value": step,
-                                "message": f"move target {step['target']} not found under root"})
+            if _get(step["target"]) is None:
+                _err(step, f"move target {step['target']} not found")
+                continue
+            if _get(step["new_parent"]) is None:
+                _err(step, f"move new_parent {step['new_parent']} not found")
                 continue
             ops.append(step)
         elif action == "remove":
-            target = _find_by_id(tree, step["target"])
-            if target is None:
-                issues.append({"column": "folder_plan", "level": "ERROR", "value": step,
-                                "message": f"remove target {step['target']} not found under root"})
+            if _get(step["target"]) is None:
+                _err(step, f"remove target {step['target']} not found")
                 continue
-            if not _is_empty(target):
-                issues.append({"column": "folder_plan", "level": "ERROR", "value": step,
-                                "message": f"{step['target']} is not empty - {SOP_NOTES['remove_only_if_empty']}"})
+            if not is_empty_container(syn, step["target"]):
+                _err(step, f"{step['target']} is not empty - {SOP_NOTES['remove_only_if_empty']}")
                 continue
             ops.append(step)
         else:
-            issues.append({"column": "folder_plan", "level": "ERROR", "value": step,
-                            "message": f"unknown action {action!r}"})
+            _err(step, f"unknown action {action!r}")
 
     return ops, issues
 
 
+def describe_ops(ops):
+    """One human-readable line per planned op, for the dry-run report."""
+    lines = []
+    for step in ops:
+        if step["action"] == "ensure":
+            parent = step.get("parent") or f"<{step['parent_path']}>"
+            lines.append(f"create folder {step.get('path', step['name'])!r} under {parent}")
+        elif step["action"] == "rename":
+            lines.append(f"rename {step['target']} -> {step['name']!r}")
+        elif step["action"] == "move":
+            lines.append(f"move {step['target']} -> parent {step['new_parent']}")
+        elif step["action"] == "remove":
+            lines.append(f"remove {step['target']} (verified empty)")
+    return lines
+
+
 def apply_folder_changes(syn, ops, ticket_id):
-    """Execute the resolved folder operations from plan_folder_changes(), in order."""
+    """
+    Execute the resolved folder operations from plan_folder_changes(), in order.
+    Returns created_by_name, keyed both by (parent_id, name) and by path, so
+    upload targets can be referenced either way.
+    """
     created_by_name = {}
+    created_paths = {}
     for step in ops:
         action = step["action"]
         if action == "ensure":
-            folder = syn.store(Folder(step["name"], parent=step["parent"]))
-            created_by_name[(step["parent"], step["name"])] = folder.id
-            _log_action(ticket_id, "folder_ensure", entity_id=folder.id, parent=step["parent"], name=step["name"])
+            parent = step.get("parent") or created_paths[step["parent_path"]]
+            folder = syn.store(Folder(step["name"], parent=parent))
+            created_by_name[(parent, step["name"])] = folder.id
+            if "path" in step:
+                created_paths[step["path"]] = folder.id
+                created_by_name[step["path"]] = folder.id
+            _log_action(ticket_id, "folder_ensure", entity_id=folder.id, parent=parent, name=step["name"],
+                        path=step.get("path"))
         elif action == "rename":
             entity = syn.get(step["target"], downloadFile=False)
             entity.name = step["name"]
@@ -413,29 +544,29 @@ def apply_folder_changes(syn, ops, ticket_id):
     return created_by_name
 
 
-def resolve_upload_targets(upload_plan, created_by_name, tree):
+def resolve_upload_targets(syn, upload_plan, created_by_name, cache=None):
     """
-    Resolve each upload_plan entry to a concrete target_folder_id, using either an
-    explicit target_folder_id or a (target_folder_name, under) pair matched against
-    folders just created by apply_folder_changes() or already present in tree.
+    Resolve each upload_plan entry to a concrete target_folder_id, using an explicit
+    target_folder_id, a path created by apply_folder_changes(), or a
+    (target_folder_name, under) pair looked up directly in Synapse.
     """
+    cache = {} if cache is None else cache
     resolved = []
     issues = []
     for entry in upload_plan:
         if "target_folder_id" in entry:
-            resolved.append({**entry, "target_folder_id": entry["target_folder_id"]})
+            resolved.append(dict(entry))
             continue
-        key = (entry["under"], entry["target_folder_name"])
-        folder_id = created_by_name.get(key)
-        if folder_id is None:
-            existing = _find_by_id(tree, entry["under"])
-            match = next((c for c in (existing["children"] if existing else [])
-                          if c["name"] == entry["target_folder_name"]), None)
-            folder_id = match["id"] if match else None
+        name = entry["target_folder_name"]
+        under = entry.get("under")
+        folder_id = created_by_name.get(name) or created_by_name.get((under, name))
+        if folder_id is None and under:
+            existing = list_child_folders(syn, under, cache).get(name)
+            folder_id = existing["id"] if existing else None
         if folder_id is None:
             issues.append({"column": "upload_plan", "level": "ERROR", "value": entry,
-                            "message": f"could not resolve folder {entry['target_folder_name']!r} "
-                                       f"under {entry['under']} - check folder_plan created it"})
+                            "message": f"could not resolve folder {name!r} under {under} - "
+                                       f"check folder_plan creates it"})
             continue
         resolved.append({**entry, "target_folder_id": folder_id})
     return resolved, issues
@@ -509,32 +640,118 @@ def print_report(issues):
 
 
 # ==============================================================================
+# Audit scoping
+# ==============================================================================
+
+def _dedupe(ids):
+    seen, out = set(), []
+    for i in ids:
+        if i and i not in seen:
+            seen.add(i)
+            out.append(i)
+    return out
+
+
+def collect_scope(syn, config, cache=None):
+    """
+    Work out what the plan actually touches, so the report and the permission
+    audit stay proportional to this ticket instead of to whatever happens to sit
+    under root_syn_id.
+
+    Returns (full_ids, shallow_ids):
+      full_ids    - existing folders this plan operates on; walked to full depth.
+      shallow_ids - containers the plan only creates *into* (e.g. a shared parent
+                    holding many unrelated studies); we check their own ACL and
+                    stop, rather than walking every sibling study.
+    """
+    cache = {} if cache is None else cache
+    full, shallow = [], []
+
+    for step in config.get("folder_plan", []):
+        action = step.get("action")
+        if action == "ensure":
+            shallow.append(step.get("parent"))
+            existing = list_child_folders(syn, step["parent"], cache).get(step["name"])
+            if existing:
+                full.append(existing["id"])
+        elif action == "tree":
+            shallow.append(step.get("parent"))
+            for name in step.get("tree", {}):
+                existing = list_child_folders(syn, step["parent"], cache).get(name)
+                if existing:
+                    full.append(existing["id"])
+        elif action in ("rename", "remove"):
+            full.append(step.get("target"))
+        elif action == "move":
+            full.append(step.get("target"))
+            shallow.append(step.get("new_parent"))
+
+    for entry in config.get("upload_plan", []):
+        if "target_folder_id" in entry:
+            full.append(entry["target_folder_id"])
+        elif entry.get("under"):
+            shallow.append(entry["under"])
+
+    full = _dedupe(full)
+    shallow = [i for i in _dedupe(shallow) if i not in set(full)]
+    return full, shallow
+
+
+# ==============================================================================
 # Entry point - one pass: log in once, audit once, then act.
 # ==============================================================================
 
 def main(config):
     syn = login_once()
+    cache = {}
+    scope = config.get("audit_scope", "plan")
 
-    print(f"=== Current tree under {config['root_syn_id']} ===")
-    tree = get_subtree(syn, config["root_syn_id"])
-    print_tree(tree)
-    print(f"\nObserved arrangement: {describe_arrangement(tree)}")
+    if scope == "root":
+        full_ids, shallow_ids = [config["root_syn_id"]], []
+    else:
+        full_ids, shallow_ids = collect_scope(syn, config, cache)
+        if not full_ids and not shallow_ids:
+            full_ids = [config["root_syn_id"]]
+
+    print(f"=== Current state (audit_scope={scope!r}) ===")
+    for entity_id in full_ids:
+        print_tree(get_subtree(syn, entity_id))
+    for entity_id in shallow_ids:
+        node = get_subtree(syn, entity_id, max_depth=0)
+        print(f"{node['name']} ({node['id']}) - parent only; "
+              f"contents not walked (see audit_scope)")
+    if not full_ids:
+        print("(nothing this plan touches exists yet)")
+    else:
+        print(f"\nObserved arrangement: {describe_arrangement(get_subtree(syn, full_ids[0]))}")
     print(f"({SOP_NOTES['folder_arrangement_varies']})")
 
-    print(f"\n=== Permission audit (expect_private={config['is_human_data']}) ===")
-    perm_issues = audit_permissions(syn, config["root_syn_id"], expect_private=True)
+    print("\n=== Permission audit ===")
+    perm_issues = []
+    # Folders this plan manages are held to the private-staging expectation.
+    for entity_id in full_ids:
+        perm_issues += audit_permissions(syn, entity_id, expect_private=True)
+    # A shared parent we only create *into* is frequently public by design (a
+    # portal-wide container inheriting READ from the project above it). Report
+    # its exposure as a WARNING for visibility, not an ERROR - it is not this
+    # ticket's folder, and it must not block creating this ticket's folders.
+    for entity_id in shallow_ids:
+        perm_issues += audit_permissions(syn, entity_id, expect_private=False, max_depth=0)
 
     print(f"\n=== Folder plan ({len(config['folder_plan'])} step(s) configured) ===")
-    folder_ops, folder_issues = plan_folder_changes(tree, config["folder_plan"])
-    for step in folder_ops:
-        print(f"  planned: {step}")
+    folder_ops, folder_issues = plan_folder_changes(syn, config["folder_plan"], cache)
+    for line in describe_ops(folder_ops):
+        print(f"  planned: {line}")
+    if not folder_ops:
+        print("  (nothing to do - everything in folder_plan already exists)")
 
-    # Storage-location check covers the root plus any folder already named as an
-    # explicit upload target (folders that don't exist yet get checked after
+    # Storage-location check covers the scoped roots plus any folder already named
+    # as an explicit upload target (folders that don't exist yet get checked after
     # folder_plan is applied, right before uploading to them).
     existing_upload_targets = [e["target_folder_id"] for e in config["upload_plan"] if "target_folder_id" in e]
     storage_issues = audit_storage_locations(
-        syn, [config["root_syn_id"], *existing_upload_targets], config["external_storage_confirmed"]
+        syn, _dedupe([*full_ids, *shallow_ids, *existing_upload_targets]),
+        config["external_storage_confirmed"]
     )
 
     all_issues = perm_issues + folder_issues + storage_issues
@@ -555,9 +772,9 @@ def main(config):
     created_by_name = apply_folder_changes(syn, folder_ops, config["ticket_id"])
     print(f"\nApplied {len(folder_ops)} folder change(s).")
 
-    # Re-fetch the tree so upload target resolution sees folders just created.
-    tree = get_subtree(syn, config["root_syn_id"])
-    resolved_uploads, upload_issues = resolve_upload_targets(config["upload_plan"], created_by_name, tree)
+    cache.clear()  # folders just created must not be served from the stale cache
+    resolved_uploads, upload_issues = resolve_upload_targets(
+        syn, config["upload_plan"], created_by_name, cache)
     if upload_issues:
         print("\n=== Upload target resolution issues ===")
         print_report(upload_issues)
@@ -578,6 +795,13 @@ def main(config):
                                 config["ticket_id"], config["ticket_url"])
         for r in results:
             print(f"  {r['status']}: {r['file']} ({r['entity_id']})")
+
+    # Verify what was actually built, scoped to the folders this run created.
+    print("\n=== Post-change verification ===")
+    for entity_id in _dedupe([v for k, v in created_by_name.items() if isinstance(k, str)]) or full_ids:
+        print_tree(get_subtree(syn, entity_id))
+    print_report([i for eid in _dedupe([v for k, v in created_by_name.items() if isinstance(k, str)])
+                  for i in audit_permissions(syn, eid, expect_private=True)])
 
     print(f"\nDone. Audit log: {AUDIT_LOG_PATH}")
 
