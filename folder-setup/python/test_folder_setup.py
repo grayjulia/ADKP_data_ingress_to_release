@@ -125,5 +125,52 @@ check("7b remove of non-empty folder blocked", len(iss2) == 1 and "not empty" in
 _, iss3 = fs.plan_folder_changes(syn4, [{"action":"bogus"}])
 check("7c unknown action is an ERROR", len(iss3) == 1, str(iss3))
 
+# --- 8. permissions: defaults, presets, and ordering -------------------------
+class PermSyn(FakeSyn):
+    def __init__(self, entities):
+        super().__init__(entities); self.perms = []
+    def setPermissions(self, entity, principalId=None, accessType=None, **kw):
+        self.perms.append((entity, str(principalId), list(accessType or [])))
+
+check("8a edit is the documented default", fs.DEFAULT_ACCESS_LEVEL == "edit")
+check("8b edit does NOT grant DELETE", "DELETE" not in fs.ACCESS_LEVELS["edit"],
+      str(fs.ACCESS_LEVELS["edit"]))
+check("8c edit_and_delete does grant DELETE", "DELETE" in fs.ACCESS_LEVELS["edit_and_delete"])
+
+syn5 = PermSyn(BASE)
+pops, piss = fs.plan_permission_changes(syn5, [
+    {"target_path": "study_x/private_staging", "private": True, "contributors": ["1234567"]}])
+check("8d access_level defaults to edit when omitted",
+      pops[0]["access_level"] == "edit", str(pops[0]))
+check("8e no errors for a path target that does not exist yet",
+      not [i for i in piss if i["level"] == "ERROR"], str(piss))
+
+fs.apply_permission_changes(syn5, pops, {"study_x/private_staging": "synSTG"}, "TEST-8")
+check("8f strips PUBLIC and AUTHENTICATED_USERS",
+      [p for p in syn5.perms if p[2] == []] ==
+      [("synSTG", "273948", []), ("synSTG", "273949", [])], str(syn5.perms))
+check("8g grants contributor exactly edit",
+      ("synSTG", "1234567", ["READ", "DOWNLOAD", "CREATE", "UPDATE"]) in syn5.perms, str(syn5.perms))
+check("8h contributor grant has no DELETE",
+      all("DELETE" not in p[2] for p in syn5.perms), str(syn5.perms))
+
+syn6 = PermSyn(BASE)
+pops2, piss2 = fs.plan_permission_changes(syn6, [
+    {"target_path": "s/x", "contributors": ["999"], "access_level": "edit_and_delete"}])
+check("8i edit_and_delete warns but is allowed",
+      len(pops2) == 1 and any(i["level"] == "WARNING" for i in piss2), str(piss2))
+
+syn7 = PermSyn(BASE)
+_, piss3 = fs.plan_permission_changes(syn7, [{"target_path": "s/x", "access_level": "god_mode",
+                                              "contributors": ["1"]}])
+check("8j unknown access_level is an ERROR",
+      len(piss3) == 1 and piss3[0]["level"] == "ERROR", str(piss3))
+_, piss4 = fs.plan_permission_changes(syn7, [{"target": "synMISSING", "contributors": ["1"]}])
+check("8k missing ID target is an ERROR", len(piss4) == 1, str(piss4))
+unresolved = fs.apply_permission_changes(syn7, [{"target_path": "nope", "contributors": ["1"],
+                                                 "access_level": "edit"}], {}, "TEST-8")
+check("8l unresolvable path reports instead of crashing",
+      len(unresolved) == 1 and unresolved[0]["level"] == "ERROR", str(unresolved))
+
 print("\n" + ("ALL PASS" if not fails else f"{len(fails)} FAILED: {fails}"))
 sys.exit(1 if fails else 0)

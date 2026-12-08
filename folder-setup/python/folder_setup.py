@@ -133,6 +133,28 @@ CONFIG = {
         # }},
     ],
 
+    # Declarative permission changes, applied AFTER folder_plan so folders created
+    # in the same run can be referenced by path. Each item:
+    #   {"target_path": "study/private_folder",   # path from folder_plan's tree, OR
+    #    "target": "syn...",                      # an existing folder ID
+    #    "private": True,                         # strip PUBLIC + AUTHENTICATED_USERS
+    #    "contributors": ["0000000"],             # Synapse profile IDs
+    #    "access_level": "edit"}                  # "edit" (DEFAULT) or "edit_and_delete"
+    #
+    # "edit" is the default on purpose: most contributors should be able to upload
+    # and update their own files but NOT delete. Only set "edit_and_delete" when a
+    # contributor genuinely needs to remove files, and say why in the ticket.
+    #
+    # Note on inheritance: setting permissions on a folder that currently inherits
+    # creates a LOCAL ACL seeded from its benefactor, so existing admin/team access
+    # is carried over rather than dropped - only the principals named here change.
+    "permission_plan": [
+        # {"target_path": "example_study/example_private_folder",
+        #  "private": True,
+        #  "contributors": ["0000000"],
+        #  "access_level": "edit"},
+    ],
+
     # Files to upload once target folders exist. Each item:
     #   {"target_folder_id": "syn...", "local_dir": "/path/to/files"}
     # or, to reference a folder created by folder_plan above by name:
@@ -155,6 +177,15 @@ _BROAD_PRINCIPAL_IDS = {PUBLIC_PRINCIPAL_ID, AUTHENTICATED_USERS_PRINCIPAL_ID}
 # Access types that count as "can see/download the data" for the purposes of
 # the private-staging-folder check below.
 _EXPOSING_ACCESS_TYPES = {"READ", "DOWNLOAD"}
+
+# Synapse access-type presets. "edit" is the default for contributors; it allows
+# upload and update but NOT deletion. "edit_and_delete" adds DELETE and should be
+# the documented exception, not the norm.
+ACCESS_LEVELS = {
+    "edit": ["READ", "DOWNLOAD", "CREATE", "UPDATE"],
+    "edit_and_delete": ["READ", "DOWNLOAD", "CREATE", "UPDATE", "DELETE"],
+}
+DEFAULT_ACCESS_LEVEL = "edit"
 
 SOP_NOTES = {
     "staging_private": "Staging folders must always remain Private. ADKP's backend Project uses "
@@ -573,6 +604,87 @@ def resolve_upload_targets(syn, upload_plan, created_by_name, cache=None):
 
 
 # ==============================================================================
+# Permission plan
+# ==============================================================================
+
+def plan_permission_changes(syn, permission_plan, cache=None):
+    """
+    Validate permission_plan. Returns (ops, issues). A target named by path may not
+    exist yet at plan time (folder_plan creates it in the same run), which is fine -
+    it is resolved at apply time. A target named by ID must already exist.
+    """
+    cache = {} if cache is None else cache
+    ops, issues = [], []
+
+    def _err(step, message):
+        issues.append({"column": "permission_plan", "level": "ERROR", "value": step, "message": message})
+
+    for step in permission_plan:
+        level = step.get("access_level", DEFAULT_ACCESS_LEVEL)
+        if level not in ACCESS_LEVELS:
+            _err(step, f"unknown access_level {level!r} - expected one of {sorted(ACCESS_LEVELS)}")
+            continue
+        if "target" not in step and "target_path" not in step:
+            _err(step, "needs either 'target' (syn ID) or 'target_path'")
+            continue
+        if "target" in step:
+            try:
+                syn.get(step["target"], downloadFile=False)
+            except Exception:
+                _err(step, f"permission target {step['target']} not found")
+                continue
+        contributors = [str(c) for c in step.get("contributors", [])]
+        if not contributors and not step.get("private"):
+            _err(step, "no contributors and private is not set - nothing to do")
+            continue
+        if level == "edit_and_delete":
+            issues.append({"column": "permission_plan", "level": "WARNING", "value": step,
+                           "message": "granting edit AND DELETE - confirm the contributor actually "
+                                      "needs to remove files; 'edit' is the default for a reason"})
+        ops.append({**step, "access_level": level, "contributors": contributors})
+
+    return ops, issues
+
+
+def describe_permission_ops(ops):
+    lines = []
+    for step in ops:
+        target = step.get("target") or f"<{step['target_path']}>"
+        if step.get("private"):
+            lines.append(f"{target}: remove PUBLIC + AUTHENTICATED_USERS (make private)")
+        for c in step["contributors"]:
+            lines.append(f"{target}: grant {c} {step['access_level']} "
+                         f"{ACCESS_LEVELS[step['access_level']]}")
+    return lines
+
+
+def apply_permission_changes(syn, ops, created_by_name, ticket_id):
+    """
+    Apply the planned ACL changes. Setting permissions on a folder that inherits
+    creates a local ACL seeded from its benefactor, so admin/team access already in
+    effect is preserved; only the principals named here are changed.
+    """
+    issues = []
+    for step in ops:
+        target = step.get("target") or created_by_name.get(step.get("target_path"))
+        if target is None:
+            issues.append({"column": "permission_plan", "level": "ERROR", "value": step,
+                           "message": f"could not resolve permission target "
+                                      f"{step.get('target_path')!r} - check folder_plan creates it"})
+            continue
+        if step.get("private"):
+            for principal_id in sorted(_BROAD_PRINCIPAL_IDS):
+                syn.setPermissions(target, str(principal_id), accessType=[])
+                _log_action(ticket_id, "acl_revoke", entity_id=target, principal=str(principal_id))
+        access = ACCESS_LEVELS[step["access_level"]]
+        for contributor in step["contributors"]:
+            syn.setPermissions(target, contributor, accessType=list(access))
+            _log_action(ticket_id, "acl_grant", entity_id=target, principal=contributor,
+                        access_level=step["access_level"], access=access)
+    return issues
+
+
+# ==============================================================================
 # Upload
 # ==============================================================================
 
@@ -745,6 +857,14 @@ def main(config):
     if not folder_ops:
         print("  (nothing to do - everything in folder_plan already exists)")
 
+    permission_plan = config.get("permission_plan", [])
+    print(f"\n=== Permission plan ({len(permission_plan)} step(s) configured) ===")
+    permission_ops, permission_issues = plan_permission_changes(syn, permission_plan, cache)
+    for line in describe_permission_ops(permission_ops):
+        print(f"  planned: {line}")
+    if not permission_ops:
+        print("  (no permission changes configured)")
+
     # Storage-location check covers the scoped roots plus any folder already named
     # as an explicit upload target (folders that don't exist yet get checked after
     # folder_plan is applied, right before uploading to them).
@@ -754,7 +874,7 @@ def main(config):
         config["external_storage_confirmed"]
     )
 
-    all_issues = perm_issues + folder_issues + storage_issues
+    all_issues = perm_issues + folder_issues + permission_issues + storage_issues
     print("\n=== Validation report ===")
     print_report(all_issues)
 
@@ -771,6 +891,14 @@ def main(config):
 
     created_by_name = apply_folder_changes(syn, folder_ops, config["ticket_id"])
     print(f"\nApplied {len(folder_ops)} folder change(s).")
+
+    # Permissions come after folders so a folder created above can be named by path.
+    apply_issues = apply_permission_changes(syn, permission_ops, created_by_name, config["ticket_id"])
+    if apply_issues:
+        print("\n=== Permission apply issues ===")
+        print_report(apply_issues)
+    else:
+        print(f"Applied {len(describe_permission_ops(permission_ops))} permission change(s).")
 
     cache.clear()  # folders just created must not be served from the stale cache
     resolved_uploads, upload_issues = resolve_upload_targets(
