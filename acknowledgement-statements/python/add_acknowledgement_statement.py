@@ -56,7 +56,7 @@ REQUIRED_PHRASE = (
 DRY_RUN = True  # True: validate and preview only, write nothing to Synapse.
                 # False: create the sub-page and re-alphabetize if validation passes.
 
-STUDY_ABBREVIATION = "EXAMPLE"  # short study name; page title becomes "Acknowledgement - <name>"
+STUDY_ABBREVIATION = "EXAMPLE"  # short study name; used as the page title verbatim
 
 CONTENT_PATH = "acknowledgement_example.html"  # contributor's acknowledgement HTML content file
 
@@ -234,7 +234,7 @@ def alphabetize_children(syn):
 def add_acknowledgement_statement(syn, study_abbreviation, content_path, dry_run=True):
     """
     Validate `content_path`'s acknowledgement text, then create (or update)
-    it as a sub-page titled "Acknowledgement - <study_abbreviation>" under
+    it as a sub-page titled "<study_abbreviation>" under
     the Acknowledgment Statements page, and re-alphabetize that page's
     sub-pages.
 
@@ -251,7 +251,12 @@ def add_acknowledgement_statement(syn, study_abbreviation, content_path, dry_run
         text = f.read()
     validate_acknowledgement_text(text)
 
-    title = f"Acknowledgement - {study_abbreviation}"
+    # The page title is the study abbreviation on its own. Every existing
+    # sub-page under PARENT_WIKI_ID follows that convention, and
+    # alphabetize_children() sorts by title - so a prefix such as
+    # "Acknowledgement - " would file every new page under that prefix
+    # instead of under the study name.
+    title = study_abbreviation.strip()
     stored = create_or_update_wiki(syn, title=title, content_path=content_path, dry_run=dry_run)
 
     if dry_run:

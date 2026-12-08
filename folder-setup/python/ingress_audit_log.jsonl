@@ -1,0 +1,10 @@
+{"timestamp": "2026-12-08T21:18:56.729105+00:00", "ticket": "ADEL-824", "action": "folder_ensure", "entity_id": "syn78921522", "parent": "syn5550383", "name": "Cd_AD", "path": "Cd_AD"}
+{"timestamp": "2026-12-08T21:18:56.960685+00:00", "ticket": "ADEL-824", "action": "folder_ensure", "entity_id": "syn78921523", "parent": "syn78921522", "name": "released_Cd_AD", "path": "Cd_AD/released_Cd_AD"}
+{"timestamp": "2026-12-08T21:18:57.293456+00:00", "ticket": "ADEL-824", "action": "folder_ensure", "entity_id": "syn78921524", "parent": "syn78921522", "name": "staging_Cd_AD", "path": "Cd_AD/staging_Cd_AD"}
+{"timestamp": "2026-12-08T21:18:57.564757+00:00", "ticket": "ADEL-824", "action": "folder_ensure", "entity_id": "syn78921525", "parent": "syn78921524", "name": "Metadata", "path": "Cd_AD/staging_Cd_AD/Metadata"}
+{"timestamp": "2026-12-08T21:18:57.830889+00:00", "ticket": "ADEL-824", "action": "folder_ensure", "entity_id": "syn78921526", "parent": "syn78921524", "name": "Proteomics", "path": "Cd_AD/staging_Cd_AD/Proteomics"}
+{"timestamp": "2026-12-08T21:18:58.181758+00:00", "ticket": "ADEL-824", "action": "folder_ensure", "entity_id": "syn78921527", "parent": "syn78921524", "name": "Bulk RNAseq", "path": "Cd_AD/staging_Cd_AD/Bulk RNAseq"}
+{"timestamp": "2026-12-08T21:18:58.380058+00:00", "ticket": "ADEL-824", "action": "folder_ensure", "entity_id": "syn78921528", "parent": "syn78921524", "name": "scRNAseq", "path": "Cd_AD/staging_Cd_AD/scRNAseq"}
+{"timestamp": "2026-12-08T21:18:59.033458+00:00", "ticket": "ADEL-824", "action": "acl_revoke", "entity_id": "syn78921524", "principal": "273948"}
+{"timestamp": "2026-12-08T21:18:59.610948+00:00", "ticket": "ADEL-824", "action": "acl_revoke", "entity_id": "syn78921524", "principal": "273949"}
+{"timestamp": "2026-12-08T21:19:00.305397+00:00", "ticket": "ADEL-824", "action": "acl_grant", "entity_id": "syn78921524", "principal": "3613394", "access_level": "edit", "access": ["READ", "DOWNLOAD", "CREATE", "UPDATE"]}
