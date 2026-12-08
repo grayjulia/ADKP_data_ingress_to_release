@@ -924,11 +924,14 @@ def main(config):
         for r in results:
             print(f"  {r['status']}: {r['file']} ({r['entity_id']})")
 
-    # Verify what was actually built, scoped to the folders this run created.
+    # Verify what was actually built. Only the TOP of each created tree is printed -
+    # printing every created path would re-print each nested folder as its own root.
     print("\n=== Post-change verification ===")
-    for entity_id in _dedupe([v for k, v in created_by_name.items() if isinstance(k, str)]) or full_ids:
+    created_roots = _dedupe([v for k, v in created_by_name.items()
+                             if isinstance(k, str) and "/" not in k])
+    for entity_id in created_roots or full_ids:
         print_tree(get_subtree(syn, entity_id))
-    print_report([i for eid in _dedupe([v for k, v in created_by_name.items() if isinstance(k, str)])
+    print_report([i for eid in created_roots
                   for i in audit_permissions(syn, eid, expect_private=True)])
 
     print(f"\nDone. Audit log: {AUDIT_LOG_PATH}")
