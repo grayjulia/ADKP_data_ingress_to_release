@@ -18,3 +18,6 @@ move-data/runs/
 copy-wiki/plans/*
 !copy-wiki/plans/example_copy_plan.csv
 copy-wiki/runs/
+
+# folder-setup: the local run audit log records real study synIDs - keep it local.
+folder-setup/python/ingress_audit_log.jsonl
