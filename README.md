@@ -802,4 +802,29 @@ otherwise cost an extra round trip each:
 - Source studies cited by **study DOI**, never a synID or a Synapse DOI, as
   the Data Use Certificate requires. `check` and `wiki` both flag this.
 
+#### Scope: what Pubkit does and doesn't do
+
+Pubkit records what is true about a ticket and generates the text that follows
+from it. It does not act on Synapse. The Synapse-side work is deliberately
+kept in separate, independently runnable scripts, the same way
+[Acknowledgement Statements](#acknowledgement-statements) stands alone:
+
+| Pubkit | A separate script |
+| --- | --- |
+| Records that analysis files are coming, which study's access requirements they need, the folder synIDs once they exist, and the PCO ticket | Creates the `LastName_FirstName` folder and its per-manuscript subfolder, sets the ACL, and applies the access requirement |
+| Decides what the contributor is told, from those facts | Makes those facts true |
+
+Keeping the division this way round matters for one reason: contributor-facing
+wording should have a single home. The access-mirroring reassurance and the
+"share the subfolder, not the parent" warning are generated from the ticket
+file, so a script that creates folders should not also compose messages about
+them — otherwise the same sentence has to be corrected in two places.
+
+If you are writing that script, note that
+[Folder Setup](#folder-setup) already creates folders declaratively through
+its `folder_plan` and audits permissions, including the private-folder checks
+an access-controlled analysis folder needs. Wrapping it may be less work than
+starting fresh, though a standalone file is the better choice if the script
+needs to be usable on its own.
+
 [Wiki Setup](#wiki-setup) can be used to push the Dataset's wiki.
