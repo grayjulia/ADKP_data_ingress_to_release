@@ -670,5 +670,161 @@ own two-part checklist on the publication dataset ticket template:
   governance criteria, have the contributor create a stable Dataset version
   and mint the DOI, and confirm the acknowledgement statement.
 
-No tools in this repo for this process yet. [Wiki Setup](#wiki-setup) can
-be used for the Dataset's wiki.
+#### Pubkit
+
+Keeps one file per ticket holding everything known about it, and generates
+the contributor messages, a completeness check, and the Dataset wiki stub
+from it. The point is to ask the contributor for everything in one round
+trip instead of discovering a missing detail days later.
+
+```
+publication-dataset/
+  python/pubkit.py
+  python/intake_schema.yaml      # the fields we need - the source of truth
+  python/portals.yaml            # per-portal links and required statement text
+  python/requirements.txt
+  tickets/example_ticket.yaml    # format example (only committed file in tickets/)
+  tickets/<ADM-ticket>.yaml      # git-ignored - real details stay local
+  drafts/                        # git-ignored - generated messages and wiki stubs
+  runs/                          # git-ignored - one-off scripts and run records
+```
+
+Every `draft` and `wiki` command prints its output **and** saves a copy under
+`drafts/`, named for the ticket and message, so you can open and edit the file
+rather than copying it out of a terminal. Re-running a command overwrites that
+file.
+
+Unlike the other tools here, it never contacts Synapse or Jira, so there is
+no `dry_run` to set: every command only prints. You read the text, edit it,
+and paste it into the ADEL ticket yourself.
+
+Change the process by editing `intake_schema.yaml`. The messages, the
+completeness check and the wiki stub are all generated from it, so they
+can't drift apart the way separate documents do.
+
+#### Using the script
+
+1. `pip install -r publication-dataset/python/requirements.txt`
+2. Start a ticket file and fill in what the ADEL ticket already tells you:
+
+   ```bash
+   cd publication-dataset
+   python3 python/pubkit.py new ADM-0000
+   ```
+
+3. See what's outstanding, who owes it, and why it matters:
+
+   ```bash
+   python3 python/pubkit.py check ADM-0000
+   ```
+
+4. Draft the outreach. There are two orders to choose from - see
+   [Which order to work in](#which-order-to-work-in) below:
+
+   ```bash
+   python3 python/pubkit.py draft ADM-0000 1    # ask first, build after
+   python3 python/pubkit.py draft ADM-0000 1b   # build first, then ask
+   ```
+
+   Either way it echoes back what you already have for the contributor to
+   verify, then asks **only** for what's still blank.
+
+5. Record their answers in the ticket file. Once the Dataset and draft DOI
+   exist, add the synIDs and draft message 2 and the wiki stub:
+
+   ```bash
+   python3 python/pubkit.py draft ADM-0000 2
+   python3 python/pubkit.py wiki ADM-0000
+   ```
+
+   `draft 2` still prints if the synIDs are missing, but warns at the top
+   that it isn't ready to send. (If you used `1b`, the handover has already
+   happened and you may not need message 2 at all.) The wiki stub can be
+   saved to a file and pushed with [Wiki Setup](#wiki-setup).
+
+6. When the contributor confirms a stable version, set
+   `stable_version_confirmed` and `versioned_doi`, then:
+
+   ```bash
+   python3 python/pubkit.py draft ADM-0000 3
+   ```
+
+   Each draft ends with an internal section, never part of the message,
+   listing what's still on you - including the closeout steps: make the
+   analysis subfolder public, drop the contributor to view on the parent
+   folder, update the ADM checklist, and close the ADEL ticket.
+
+`python3 python/pubkit.py status` lists every ticket with the next thing
+blocking it.
+
+#### Which order to work in
+
+The SOP collects every requisite detail from the contributor (5.3) before
+creating the Dataset (5.5) and the draft DOI (5.6). `draft 1` follows that
+order.
+
+In practice the reverse usually works better, and `draft 1b` supports it:
+create the draft Dataset and mint the draft DOI first, then open with the DOI
+already in hand and ask for the rest in the same message. Only the title is
+genuinely needed to create the Dataset, and the name can be changed later. The
+contributor gets the citable link they actually wanted straight away, the
+remaining questions are easier to answer against something concrete, and
+details that tend to arrive late anyway - the publication URL, the final
+acknowledgement wording - stop blocking the thing that unblocks their
+manuscript.
+
+`1b` folds the handover and the questions into one comment, and tells the
+contributor they can start adding items and editing the wiki right away rather
+than waiting on the open questions.
+
+Use `draft 1` instead when the Dataset genuinely can't be created yet - for
+example when it isn't yet clear which portal the study belongs to.
+
+#### What the drafts ask for beyond the canned responses
+
+The SOP and the canned responses page are accurate but generic. These come
+up on essentially every ticket and aren't in the canned response, so they
+otherwise cost an extra round trip each:
+
+- The Synapse usernames of **everyone** needing edit access, not just the
+  dataset contact. Searching by name returns several candidate profiles, so
+  the contributor has to confirm which account is theirs before access is
+  granted.
+- **Which data types** from each source study, not just which study. A single
+  study can carry many data types whose acknowledgement statements differ, so
+  the study name alone isn't enough to assemble the acknowledgement.
+- Whether analysis files need the **parent study's access requirements**
+  applied. If they do, that has to happen before the contributor uploads,
+  not after.
+- A plain-language **description of the data**, which fills the
+  `<data, analysis output, tools (describe content)>` placeholder in the
+  required Data Availability Statement.
+- Source studies cited by **study DOI**, never a synID or a Synapse DOI, as
+  the Data Use Certificate requires. `check` and `wiki` both flag this.
+
+#### Scope: what Pubkit does and doesn't do
+
+Pubkit records what is true about a ticket and generates the text that follows
+from it. It does not act on Synapse. The Synapse-side work is deliberately
+kept in separate, independently runnable scripts, the same way
+[Acknowledgement Statements](#acknowledgement-statements) stands alone:
+
+| Pubkit | A separate script |
+| --- | --- |
+| Records that analysis files are coming, which study's access requirements they need, the folder synIDs once they exist, and the PCO ticket | Creates the `LastName_FirstName` folder and its per-manuscript subfolder, sets the ACL, and applies the access requirement |
+| Decides what the contributor is told, from those facts | Makes those facts true |
+
+Keeping the division this way round matters for one reason: contributor-facing
+wording should have a single home. The access-mirroring reassurance and the
+"share the subfolder, not the parent" warning are generated from the ticket
+file, so a script that creates folders should not also compose messages about
+them — otherwise the same sentence has to be corrected in two places.
+
+If you are writing that script, note that
+[Folder Setup](#folder-setup) already creates folders declaratively through
+its `folder_plan` and audits permissions, including the private-folder checks
+an access-controlled analysis folder needs. Wrapping it may be less work than
+starting fresh, though a standalone file is the better choice if the script
+needs to be usable on its own.
+
+[Wiki Setup](#wiki-setup) can be used to push the Dataset's wiki.

@@ -18,3 +18,11 @@ move-data/runs/
 copy-wiki/plans/*
 !copy-wiki/plans/example_copy_plan.csv
 copy-wiki/runs/
+
+# publication-dataset: real ticket files contain ticket numbers, synIDs,
+# contributor names and study names - keep them local. Only the example
+# ticket is committed.
+publication-dataset/tickets/*
+!publication-dataset/tickets/example_ticket.yaml
+publication-dataset/drafts/
+publication-dataset/runs/
