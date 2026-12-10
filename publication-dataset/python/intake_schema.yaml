@@ -1,0 +1,345 @@
+# Canonical list of what we need from a contributor for a Publication Dataset + DOI.
+#
+# This file is the single source of truth. Edit THIS file when the process
+# changes -- the message drafts, the completeness check, and the wiki stub are
+# all generated from it, so they can never drift apart.
+#
+# Each field:
+#   label     human name, shown in drafts and checks
+#   stage     intake | setup | finalize   (which part of the process it belongs to)
+#   required  true  = cannot finish the stage without it
+#             false = optional / conditional
+#   asks      true  = we ask the CONTRIBUTOR for it
+#             false = WE fill it in (a SynID we made, a DOI we minted)
+#   needed_by which outgoing message first needs it (1, 2 or 3)
+#   prompt    the exact wording used when we ask for it
+#   why       internal note: why we need it. Never shown to the contributor.
+#   only_if   optional: field name that must be truthy for this to apply
+
+fields:
+
+  # ---------------------------------------------------------------- intake --
+  portal:
+    label: Portal
+    stage: intake
+    required: true
+    asks: false
+    needed_by: 1
+    why: Decides backend project, admin team, help-doc links and required ack text.
+    allowed: [ADKP, ELITE]
+
+  publication_title:
+    label: Manuscript or publication title
+    stage: intake
+    required: true
+    asks: true
+    needed_by: 1
+    prompt: >-
+      Manuscript or publication title (we use this as the Dataset name; it can be
+      changed later if the journal retitles it).
+    why: Dataset name + wiki title.
+
+  authors:
+    label: Author list
+    stage: intake
+    required: true
+    asks: true
+    needed_by: 1
+    prompt: >-
+      Author list, in the format LastName, FirstName -- in the same order as the
+      manuscript.
+    why: Wiki. Match preprint ordering/formatting for consistency with the publication.
+
+  preprint_url:
+    label: Preprint URL
+    stage: intake
+    required: false
+    asks: true
+    needed_by: 1
+    prompt: "Preprint URL, if available."
+    why: Wiki + citation line while the journal version is pending.
+
+  publication_url:
+    label: Publication URL
+    stage: intake
+    required: false
+    asks: true
+    needed_by: 1
+    prompt: "Publication URL or journal DOI, if available."
+    why: Wiki. Often not available until long after the DOI is minted -- do not block on it.
+
+  dataset_contact_name:
+    label: Dataset contact (name)
+    stage: intake
+    required: true
+    asks: true
+    needed_by: 1
+    prompt: >-
+      Dataset contact -- the person data users should contact with questions about
+      this Dataset. Please give their name and Synapse username.
+    why: Wiki field. Should be the PI on the final version; may be the requester on the draft.
+
+  dataset_contact_synapse:
+    label: Dataset contact (Synapse username or profile)
+    stage: intake
+    required: true
+    asks: true
+    needed_by: 1
+    prompt: >-
+      The Synapse username (or profile link) for {dataset_contact_name}.
+    why: >-
+      Wiki field; also confirms the account actually exists before we grant
+      access. The {dataset_contact_name} placeholder resolves to the contact's
+      name once known, so the ask is unambiguous when the person we correspond
+      with is not the contact themselves.
+
+  editors:
+    label: Who needs edit access
+    stage: intake
+    required: true
+    asks: true
+    needed_by: 1
+    prompt: >-
+      Please let me know if anyone else will need edit access, and if so provide
+      their Synapse username.
+    always_ask: true
+    why: >-
+      NOT in the SOP but asked every time in practice. Searching by name returns
+      several candidate profiles; always have them confirm which account is theirs
+      before granting access.
+
+  source_studies:
+    label: Source studies reused
+    stage: intake
+    required: true
+    asks: true
+    needed_by: 1
+    prompt: >-
+      If you used any studies that are in the portal or another public site, we
+      can link those in the wiki as well if you have their DOIs (I can look that
+      up from synIDs if you have those instead).
+    why: >-
+      NOT in the SOP as a distinct ask. Drives both the acknowledgement statements
+      and the Data Availability Statement. A study can carry many data types with
+      different acknowledgement text, so "which study" alone is not enough.
+      Each study's ack must be cited by STUDY DOI, never SynID or Synapse DOI.
+      Keep the contributor-facing prompt free of other studies' names: a worked
+      example from an unrelated study reads as though we have confused their
+      ticket with someone else's.
+
+  study_folder:
+    # Shown with an explanation: a bare label does not tell the contributor what
+    # the link does or what access the linked data will carry.
+    confirm_text: >-
+      This will link to the portal study folder for the data you upload (it
+      will have the same access availability as the released data):
+    label: Portal study folder
+    stage: intake
+    required: true
+    asks: true
+    needed_by: 2
+    prompt: >-
+      Which portal study folder does this manuscript belong to? The study folder
+      name and its synID, if you have it. We link it on the Dataset wiki so
+      readers can get from the publication to the study it came from.
+    why: >-
+      Linked on the Dataset wiki as "Study Folder". Differs for every study and
+      a contributor may have several, so ask rather than assume. If a linked
+      ingress ticket tells you which it is, prefill it in the ticket file --
+      it then appears in the "please confirm" block instead of the ask list.
+      Record it as "Name|synID", e.g. "ABC_Study|syn0". Distinct from
+      source_studies, which are the studies whose DATA was reused.
+
+  released_data_folder:
+    label: Released data folder
+    stage: intake
+    required: true
+    asks: false
+    needed_by: 2
+    why: >-
+      The folder the Dataset's items must come from. A Dataset may only point
+      at RELEASED files, never staging ones: staging is private, so a Dataset
+      referencing it cannot be shared and its DOI resolves to content nobody
+      can see. Record the released folder (e.g. released_<study>), not the
+      study's top folder and not staging. Give it as "Name|synID".
+
+  study_data_released:
+    label: Study data released yet
+    stage: intake
+    required: true
+    asks: false
+    needed_by: 2
+    why: >-
+      False means the Dataset CANNOT be populated yet -- there are no released
+      files to point at. The draft Dataset and draft DOI can still be created
+      and the wiki written, but the contributor must be told that adding files
+      waits on the study release, and the DOI cannot be versioned to a stable
+      target until then. Note the blocking ingress ticket in `notes`.
+
+  data_content_description:
+    in_review_block: true
+    label: Description of the data being shared
+    stage: intake
+    required: false
+    asks: true
+    needed_by: 2
+    prompt: >-
+      Optional: a one-or-two sentence description of what this Dataset contains,
+      written for someone who has not read the paper. We use generic wording in
+      the Data Availability Statement by default; a specific description makes it
+      more useful to readers.
+    why: >-
+      Refines the Data Availability Statement. The DAS defaults to generic wording
+      ("Data, analysis, outputs, or tools shared here are available via..."),
+      which is correct as it stands, so this blocks nothing -- it just makes the
+      statement more informative. Never hold up a DOI waiting for it.
+
+  analysis_files_planned:
+    label: Will upload analysis / supplemental files
+    stage: intake
+    required: true
+    asks: true
+    needed_by: 1
+    prompt: >-
+      Do you intend to upload manuscript-related analysis or supplemental files
+      (summary statistics, differential expression results, code, supplementary
+      tables, protocols, figures)? If so, please let me know and I will create a
+      folder where you can upload those.
+    why: >-
+      Decides whether we create a staging folder, and whether a separate
+      "Add Analytical Outputs" ADEL ticket and a PCO review are required.
+
+  analysis_files_ticket:
+    label: Analytical Outputs ADEL ticket
+    stage: intake
+    required: false
+    asks: true
+    only_if: analysis_files_planned
+    needed_by: 1
+    prompt: >-
+      If yes, please submit a separate "Add Analytical Outputs" request and send me
+      the ADEL ticket number. If you have already submitted one, just send the number.
+    why: Must be linked as blocking this request. Skip only if nothing new is being uploaded.
+
+  access_controls_to_mirror:
+    label: Access controls to apply to analysis files
+    stage: intake
+    required: false
+    asks: true
+    only_if: analysis_files_planned
+    needed_by: 1
+    prompt: >-
+      Do your analysis files need the same access requirements as the study they are
+      derived from? Secondary analyses of controlled-access data usually do.
+    why: >-
+      NOT in the SOP. If yes, the privacy team must apply the AR to the analysis
+      folder BEFORE the contributor uploads, or files sit exposed in the gap.
+      Name the parent study whose AR should be mirrored.
+
+  study_acknowledgement:
+    in_review_block: true
+    confirm_text_only: true
+    # Shown in the confirm block instead of the stored value, which is an
+    # internal note about provenance rather than anything to show a contributor.
+    confirm_text: >-
+      I pre-filled this on the wiki from the study's funding text, but please
+      edit as needed.
+    label: Study acknowledgement statement
+    stage: intake
+    required: true
+    asks: true
+    needed_by: 2
+    prompt: >-
+      Please review the Acknowledgement Statement on the Dataset wiki. I have
+      added the portal's required statement along with the funding text for your
+      study -- please check the funding sources and grant numbers are correct and
+      complete, and edit anything that is missing or wrong.
+    why: >-
+      Required by the Data Use Certificate. Look this up FIRST, from the study's
+      page on the portal or the Acknowledgment Statements wiki (syn12666371 --
+      see the Acknowledgement Statements tool in this repo), and pre-fill it on
+      the dataset wiki. The contributor then CONFIRMS rather than composes, which
+      is faster and far more likely to be right. Ask cold only if you genuinely
+      cannot find it.
+
+  external_acknowledgements:
+    label: External acknowledgement statements
+    stage: intake
+    required: false
+    asks: true
+    needed_by: 1
+    prompt: >-
+      Any acknowledgement statements or citations for repositories or sources
+      OUTSIDE the portal that secondary users should reference.
+    why: >-
+      Portal study acks we supply ourselves. This ask is only for the ones we
+      cannot look up (external repositories, funders, collaborating consortia).
+
+  # ----------------------------------------------------------------- setup --
+  dataset_synid:
+    label: Draft Dataset SynID
+    stage: setup
+    required: true
+    asks: false
+    needed_by: 2
+    why: Created by us in the portal backend Datasets tab.
+
+  draft_doi:
+    label: Draft DOI
+    stage: setup
+    required: true
+    asks: false
+    needed_by: 2
+    why: Minted against the draft dataset so it can go in the manuscript immediately.
+
+  analysis_parent_folder_synid:
+    label: Analysis parent folder (LastName_FirstName)
+    stage: setup
+    required: false
+    asks: false
+    only_if: analysis_files_planned
+    needed_by: 2
+    why: >-
+      Per-contributor folder under the portal's Manuscript-Related Analysis Files.
+      Reused across their future manuscripts, so it stays open; the SUBfolder
+      carries the access controls.
+
+  analysis_folder_synid:
+    label: Analysis subfolder for this manuscript
+    stage: setup
+    required: false
+    asks: false
+    only_if: analysis_files_planned
+    needed_by: 2
+    why: >-
+      Where they actually upload. Warn the contributor explicitly to share THIS
+      folder and not the parent, which has different permissions.
+
+  # -------------------------------------------------------------- finalize --
+  pco_ticket:
+    label: PCO review ticket
+    stage: finalize
+    required: false
+    asks: false
+    only_if: analysis_files_planned
+    needed_by: 3
+    why: Open-access governance review of anything uploaded to the analysis folder.
+
+  stable_version_confirmed:
+    label: Contributor confirmed a stable version
+    stage: finalize
+    required: true
+    asks: true
+    needed_by: 3
+    prompt: >-
+      Once you have added your files, finished editing the wiki and schema, and
+      created a stable version of the Dataset, reply here to let me know.
+    why: The DOI cannot be versioned to a frozen target until this happens.
+
+  versioned_doi:
+    label: Versioned DOI
+    stage: finalize
+    required: true
+    asks: false
+    needed_by: 3
+    why: Final DOI pointing at the stable version. Prior DOI links resolve here too.

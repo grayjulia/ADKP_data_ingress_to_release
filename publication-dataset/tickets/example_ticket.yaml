@@ -1,0 +1,66 @@
+# Worked example, safe to share. Shows the shape of a fully populated ticket.
+# All identifiers below are invented.
+
+adel_ticket: ADEL-0000
+contributor_name: Dr Example
+
+# ---------- intake ----------
+portal: ADKP
+publication_title: An Example Manuscript Title
+authors:
+  - Example, Alex
+  - Second, Sam
+preprint_url: https://www.biorxiv.org/content/10.1101/0000000
+publication_url:            # not yet assigned by the journal
+dataset_contact_name: Alex Example
+dataset_contact_synapse: aexample
+editors:
+  - "Alex Example -- https://www.synapse.org/Profile:0000000"
+  - "Sam Second -- https://www.synapse.org/Profile:0000001"
+
+# One entry per source study. study_doi is REQUIRED for the acknowledgement --
+# a SynID or a Synapse DOI will not do.
+source_studies:
+  - name: Example Source Study
+    synid: syn00000000
+    study_doi: https://doi.org/10.7303/0000000
+    data_types_used: TMT proteomics; DNA methylation
+
+# The contributor's own study folder in the portal, as "Name|synID".
+study_folder: Example Source Study|syn00000000
+
+# A Dataset may only point at RELEASED files, never staging ones.
+released_data_folder: released_Example_Study|syn00000005
+study_data_released: true
+
+# Look this up from the study page or the Acknowledgment Statements wiki and
+# pre-fill it on the dataset wiki, so the contributor confirms rather than writes.
+study_acknowledgement: >-
+  The results published here are in whole or in part based on data obtained from
+  the AD Knowledge Portal (https://adknowledgeportal.org/). <study funding text>
+
+# Optional: the DAS uses generic wording and is correct without this.
+data_content_description: >-
+  Differential expression results and per-donor component scores from an
+  example analysis, with feature-metadata sidecars decoding the row labels.
+
+analysis_files_planned: true
+analysis_files_ticket: ADEL-0001
+access_controls_to_mirror: the Example Source Study access requirements
+
+external_acknowledgements: >-
+  Any statement for a repository or funder outside the portal goes here.
+
+# ---------- setup ----------
+dataset_synid: syn00000002
+draft_doi: https://doi.org/10.7303/syn00000002
+analysis_parent_folder_synid: syn00000003   # Example_Alex -- NOT access controlled
+analysis_folder_synid: syn00000004          # this manuscript -- access controlled
+
+# ---------- finalize ----------
+pco_ticket: PCO-0000
+stable_version_confirmed: true
+versioned_doi: https://doi.org/10.7303/syn00000002.1
+
+notes: |
+  Worked example only.
