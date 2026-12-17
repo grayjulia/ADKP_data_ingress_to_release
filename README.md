@@ -27,6 +27,7 @@ This repo covers ADKP processes only.
   - [Alphabetize Wiki](#alphabetize-wiki)
 - [Not tied to a stage](#not-tied-to-a-stage)
   - [Move Data](#move-data)
+  - [Copy Data](#copy-data)
   - [Publication Dataset / DOI](#publication-dataset--doi)
 
 ## Layout
@@ -650,6 +651,120 @@ row at a time. If a run is interrupted, run it again: files that already
 migrated are skipped, so it picks up where it stopped.
 
 ---
+
+### Copy Data
+
+Copies data that already exists somewhere in Synapse into a study's
+`staging_<studyShortName>` folder in the ADKP backend. Same starting point as
+[Move Data](#move-data) - a contributor has uploaded files to their own
+workspace project - but it is **copy-only**: it never changes, moves,
+re-shares or deletes anything on the contributor's side.
+
+That is the whole difference, and it is deliberate. Because it only reads the
+origin, we ask contributors for **download access only**, never edit or
+admin. Use this rather than Move Data for anything coming from a
+contributor's own space. Move Data still covers Synapse-to-Synapse moves
+inside our own backend, where we own both ends.
+
+```
+copy-data/
+  python/copy_data.py
+  python/requirements.txt
+  tests/test_copy_data.py       # offline; no network or Synapse account needed
+  plans/example_copy_plan.csv   # format example (only committed file in plans/)
+  plans/<your plan>.csv         # git-ignored - real synIDs stay local
+  python/runs/                  # git-ignored - manifests, audit log
+```
+
+#### Access needed
+
+| Side | Access | Why |
+|---|---|---|
+| Origin (contributor) | **Download only** | The script only reads. Never ask a contributor for edit or admin. |
+| Destination (staging) | **Edit**, not Administrator | Everything it does there is create/update. Nothing writes an ACL. |
+
+#### The process, start to finish
+
+**1. Plan the copy**
+
+- List each origin and destination folder in a plan CSV: `origin_id`,
+  `destination_id`, plus an optional readable path.
+- The destination is always `staging_<studyShortName>`, never the released
+  folder. The audit fails a destination that is public by design.
+- Bind the JSON Schema to the destination folder *before* copying - binding
+  applies to files added afterwards.
+
+**2. Dry run (always first, and it is the default)**
+
+Changes nothing in Synapse. It checks:
+
+- **Access:** both IDs exist; you can download from the origin; you can add
+  items to the destination.
+- **Privacy:** the destination is not shared with the public or with all
+  registered Synapse users.
+- **Shape:** the destination is not inside the origin; it is not STS-backed;
+  it reports an upload storage location; no unsupported item types.
+- **Restrictions:** access requirements do not travel with a copy - they
+  attach to an entity and inherit downward, so a copy inherits the
+  *destination's* requirement, not the origin's. Restricted files landing in
+  an `OPEN` destination is an ERROR; a restricted destination is a WARNING,
+  because only Governance/ACT can confirm it is the *same* requirement.
+- **Conflicts:** a name already taken in the destination by different
+  contents, or two plan rows copying to the same path.
+- **Resume:** which files an earlier run already copied.
+- **Space:** enough free disk for the largest single file.
+
+It writes a "before" manifest - one row per file with synID, name, MD5, size
+and storage location - and refuses to copy while any ERROR is outstanding.
+
+**3. Run it for real**
+
+Turn dry run off from the environment, not by editing the file, so the script
+you verified is the script you ran:
+
+```
+COPY_DATA_DRY_RUN=0 python copy_data.py
+```
+
+For anything large, run it on an EC2 (Service Catalog, EC2 Linux Docker;
+`m6a.large` was enough for ~780 GB on a comparable move), inside `tmux`, with
+the Synapse login in a temporary personal access token - never in the code.
+Only one file is on disk at a time, so you need room for the largest file,
+not the whole dataset.
+
+Re-running is safe: files already copied (same relative path and MD5 under
+the destination) are skipped, so an interrupted run picks up where it
+stopped. Each file is retried a few times on a dropped connection or a
+server-side error before the run stops.
+
+**4. Verify**
+
+Every copy is checked for MD5, storage location and sharing inheritance, and
+an "after" manifest is written next to the "before" one. Keep the run folder
+with the ticket.
+
+#### Known limits
+
+- Copies get **new synIDs**, so fileviews, Datasets or wikis pointing at the
+  originals will not follow.
+- Only the **current version** of each file is copied.
+- **Provenance is not carried over.** Name, annotations and description are.
+- The originals are left exactly as they were. If the contributor's copies
+  should go away, that is the contributor's own action.
+
+#### Running the tests
+
+```
+python3 copy-data/tests/test_copy_data.py
+```
+
+Offline - every Synapse call is stubbed, so no network or account is needed.
+
+#### Status
+
+The audit/dry-run path has been run end to end against real data. **The copy,
+verification and resume paths have not been run live yet**, so treat a first
+real copy as a supervised run.
 
 ### Publication Dataset / DOI
 
