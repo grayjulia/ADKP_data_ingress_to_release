@@ -743,6 +743,55 @@ Every copy is checked for MD5, storage location and sharing inheritance, and
 an "after" manifest is written next to the "before" one. Keep the run folder
 with the ticket.
 
+#### Why not `synapseutils.copy()`?
+
+The obvious question, and worth answering here because none of it is in the
+Synapse Python client documentation - the published `copy()` page says nothing
+about file handles, storage locations, restricted files, checksums or resume.
+All of the below comes from reading the client source.
+
+**`synapseutils.copy()` never moves the bytes.** In `_copyFile`, if you created
+the file it reuses `ent.dataFileHandleId` as-is, so the new entity points at the
+*same* S3 object; otherwise `copyFileHandles` does a server-side copy of the
+handle's metadata. Neither path accepts a storage location or uploads anything.
+Used against a contributor's workspace, it produces entities that look correct
+in the staging folder while the data still sits in the contributor's bucket -
+the "copied, not moved" problem.
+
+It also:
+
+- **silently skips** files with access requirements and files you cannot
+  download - a log warning and a `return`, not an exception, so they simply
+  never appear and you would only notice by diffing the returned mapping;
+- does **no checksum verification** of any kind;
+- has **no resume** - a name clash raises `ValueError`, or with
+  `updateExisting=True` adds a *version* to the existing file instead.
+
+It does do one thing better than this tool: `setProvenance="traceback"` links
+each copy back to its source by default.
+
+**What about migrating instead of copying?** Storage location migration
+(`index_files_for_migration` / `migrate_indexed_files`) is documented, supported,
+and explicitly designed to relocate bytes "without having to download the content
+locally and re-uploading it" - roughly 13 minutes per 100 GB. On paper, copying
+into staging and then migrating would do this whole job server-side, with nothing
+passing through an EC2.
+
+The catch is not in the documentation: the client calls
+`_verify_storage_location_ownership`, which raises *"You must be creator of the
+destination storage location"*. Staging uploads to an external S3 storage
+location that a BDM did not create, so that call returns HTTP 403 and the
+migration fails before it starts. Check it for your own destination before
+assuming either way - read the folder's upload destination, then try to read
+that storage location.
+
+**So:** download-and-re-upload is the only route a BDM can run unaided, which is
+what this tool does. The faster route exists and belongs to whoever created the
+storage location - Sage IT/DPE, who have run server-side migrations at scale
+before. **For a very large contribution, ask DPE about migrating before reaching
+for an EC2.** This tool is the right choice when the contribution is small enough
+that waiting on DPE costs more than the transfer does.
+
 #### Known limits
 
 - Copies get **new synIDs**, so fileviews, Datasets or wikis pointing at the
