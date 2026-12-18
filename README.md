@@ -27,6 +27,7 @@ This repo covers ADKP processes only.
   - [Alphabetize Wiki](#alphabetize-wiki)
 - [Not tied to a stage](#not-tied-to-a-stage)
   - [Move Data](#move-data)
+  - [Copy Data](#copy-data)
   - [Publication Dataset / DOI](#publication-dataset--doi)
 
 ## Layout
@@ -650,6 +651,191 @@ row at a time. If a run is interrupted, run it again: files that already
 migrated are skipped, so it picks up where it stopped.
 
 ---
+
+### Copy Data
+
+Copies data that already exists somewhere in Synapse into a study's
+`staging_<studyShortName>` folder in the ADKP backend. Same starting point as
+[Move Data](#move-data) - a contributor has uploaded files to their own
+workspace project - but it is **copy-only**: it never changes, moves,
+re-shares or deletes anything on the contributor's side.
+
+That is the whole difference, and it is deliberate. Because it only reads the
+origin, we ask contributors for **download access only**, never edit or
+admin. Use this rather than Move Data for anything coming from a
+contributor's own space. Move Data still covers Synapse-to-Synapse moves
+inside our own backend, where we own both ends.
+
+```
+copy-data/
+  python/copy_data.py
+  python/requirements.txt
+  tests/test_copy_data.py       # offline; no network or Synapse account needed
+  plans/example_copy_plan.csv   # format example (only committed file in plans/)
+  plans/<your plan>.csv         # git-ignored - real synIDs stay local
+  python/runs/                  # git-ignored - manifests, audit log
+```
+
+#### Access needed
+
+| Side | Access | Why |
+|---|---|---|
+| Origin (contributor) | **Download only** | The script only reads. Never ask a contributor for edit or admin. |
+| Destination (staging) | **Edit**, not Administrator | Everything it does there is create/update. Nothing writes an ACL. |
+
+#### The process, start to finish
+
+**1. Plan the copy**
+
+- List each origin and destination folder in a plan CSV: `origin_id`,
+  `destination_id`, plus an optional readable path.
+- The destination is always `staging_<studyShortName>`, never the released
+  folder. The audit fails a destination that is public by design.
+- Bind the JSON Schema to the destination folder *before* copying - binding
+  applies to files added afterwards.
+
+**2. Dry run (always first, and it is the default)**
+
+Changes nothing in Synapse. It checks:
+
+- **Access:** both IDs exist; you can download from the origin; you can add
+  items to the destination.
+- **Privacy:** the destination is not shared with the public or with all
+  registered Synapse users.
+- **Shape:** the destination is not inside the origin; it is not STS-backed;
+  it reports an upload storage location; no unsupported item types.
+- **Restrictions:** access requirements do not travel with a copy - they
+  attach to an entity and inherit downward, so a copy inherits the
+  *destination's* requirement, not the origin's. Restricted files landing in
+  an `OPEN` destination is an ERROR; a restricted destination is a WARNING,
+  because only Governance/ACT can confirm it is the *same* requirement.
+- **Conflicts:** a name already taken in the destination by different
+  contents, or two plan rows copying to the same path.
+- **Resume:** which files an earlier run already copied.
+- **Space:** enough free disk for the largest single file.
+
+It writes a "before" manifest - one row per file with synID, name, MD5, size
+and storage location - and refuses to copy while any ERROR is outstanding.
+
+**3. Run it for real**
+
+Turn dry run off from the environment, not by editing the file, so the script
+you verified is the script you ran:
+
+```
+COPY_DATA_DRY_RUN=0 python copy_data.py
+```
+
+For anything large, run it on an EC2 (Service Catalog, EC2 Linux Docker;
+`m6a.large` was enough for ~780 GB on a comparable move), inside `tmux`, with
+the Synapse login in a temporary personal access token - never in the code.
+Only one file is on disk at a time, so you need room for the largest file,
+not the whole dataset.
+
+Re-running is safe: files already copied (same relative path and MD5 under
+the destination) are skipped, so an interrupted run picks up where it
+stopped. Each file is retried a few times on a dropped connection or a
+server-side error before the run stops.
+
+**4. Verify**
+
+Every copy is read back from Synapse and checked on three points: its MD5
+matches the original's, it sits in the destination's storage location, and it
+takes its sharing settings from the destination rather than from somewhere
+else.
+
+The "after" manifest records that check. It is **not** a listing of the
+destination folder - it is the "before" manifest with four more columns filled
+in, so each row puts an original and its copy side by side:
+
+| Column | |
+|---|---|
+| `origin_id`, `destination_id` | the plan row this file came from |
+| `top_level_item_id`, `relative_path` | where it sat under the origin, and the path it was written to under the destination |
+| `file_id`, `file_name`, `parent_id` | the **original** file |
+| `storage_location_id`, `content_md5`, `content_size` | the **original's** storage location, checksum and size |
+| `copy_id` | synID of the new file - blank means no copy was made |
+| `copy_parent_id`, `copy_storage_location_id`, `copy_content_md5` | the **copy**, read back from Synapse after it was written |
+
+One row per original file, whether or not it copied. Comparing `content_md5`
+against `copy_content_md5` down the sheet is the whole verification, and a
+blank `copy_id` is a file that did not make it. The "before" manifest has the
+same columns, with the last four empty (except `copy_id`, which a resumed run
+fills in for files an earlier run already copied).
+
+Keep the run folder with the ticket: both manifests and the audit log.
+
+#### Why not `synapseutils.copy()`?
+
+The obvious question, and worth answering here because none of it is in the
+Synapse Python client documentation - the published `copy()` page says nothing
+about file handles, storage locations, restricted files, checksums or resume.
+All of the below comes from reading the client source.
+
+**`synapseutils.copy()` never moves the bytes.** In `_copyFile`, if you created
+the file it reuses `ent.dataFileHandleId` as-is, so the new entity points at the
+*same* S3 object; otherwise `copyFileHandles` does a server-side copy of the
+handle's metadata. Neither path accepts a storage location or uploads anything.
+Used against a contributor's workspace, it produces entities that look correct
+in the staging folder while the data still sits in the contributor's bucket -
+the "copied, not moved" problem.
+
+It also:
+
+- **silently skips** files with access requirements and files you cannot
+  download - a log warning and a `return`, not an exception, so they simply
+  never appear and you would only notice by diffing the returned mapping;
+- does **no checksum verification** of any kind;
+- has **no resume** - a name clash raises `ValueError`, or with
+  `updateExisting=True` adds a *version* to the existing file instead.
+
+It does do one thing better than this tool: `setProvenance="traceback"` links
+each copy back to its source by default.
+
+**What about migrating instead of copying?** Storage location migration
+(`index_files_for_migration` / `migrate_indexed_files`) is documented, supported,
+and explicitly designed to relocate bytes "without having to download the content
+locally and re-uploading it" - roughly 13 minutes per 100 GB. On paper, copying
+into staging and then migrating would do this whole job server-side, with nothing
+passing through an EC2.
+
+The catch is not in the documentation: the client calls
+`_verify_storage_location_ownership`, which raises *"You must be creator of the
+destination storage location"*. Staging uploads to an external S3 storage
+location that a BDM did not create, so that call returns HTTP 403 and the
+migration fails before it starts. Check it for your own destination before
+assuming either way - read the folder's upload destination, then try to read
+that storage location.
+
+**So:** download-and-re-upload is the only route a BDM can run unaided, which is
+what this tool does. The faster route exists and belongs to whoever created the
+storage location - Sage IT/DPE, who have run server-side migrations at scale
+before. **For a very large contribution, ask DPE about migrating before reaching
+for an EC2.** This tool is the right choice when the contribution is small enough
+that waiting on DPE costs more than the transfer does.
+
+#### Known limits
+
+- Copies get **new synIDs**, so fileviews, Datasets or wikis pointing at the
+  originals will not follow.
+- Only the **current version** of each file is copied.
+- **Provenance is not carried over.** Name, annotations and description are.
+- The originals are left exactly as they were. If the contributor's copies
+  should go away, that is the contributor's own action.
+
+#### Running the tests
+
+```
+python3 copy-data/tests/test_copy_data.py
+```
+
+Offline - every Synapse call is stubbed, so no network or account is needed.
+
+#### Status
+
+The audit/dry-run path has been run end to end against real data. **The copy,
+verification and resume paths have not been run live yet**, so treat a first
+real copy as a supervised run.
 
 ### Publication Dataset / DOI
 

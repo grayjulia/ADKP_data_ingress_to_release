@@ -18,3 +18,10 @@ move-data/runs/
 copy-wiki/plans/*
 !copy-wiki/plans/example_copy_plan.csv
 copy-wiki/runs/
+
+# copy-data: real copy plans and run outputs (manifests, audit logs) contain
+# study-specific synIDs - keep them local. Only the example plan is committed.
+copy-data/plans/*
+!copy-data/plans/example_copy_plan.csv
+copy-data/python/runs/
+copy-data/python/_downloads/
