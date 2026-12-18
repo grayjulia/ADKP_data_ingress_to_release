@@ -739,9 +739,31 @@ server-side error before the run stops.
 
 **4. Verify**
 
-Every copy is checked for MD5, storage location and sharing inheritance, and
-an "after" manifest is written next to the "before" one. Keep the run folder
-with the ticket.
+Every copy is read back from Synapse and checked on three points: its MD5
+matches the original's, it sits in the destination's storage location, and it
+takes its sharing settings from the destination rather than from somewhere
+else.
+
+The "after" manifest records that check. It is **not** a listing of the
+destination folder - it is the "before" manifest with four more columns filled
+in, so each row puts an original and its copy side by side:
+
+| Column | |
+|---|---|
+| `origin_id`, `destination_id` | the plan row this file came from |
+| `top_level_item_id`, `relative_path` | where it sat under the origin, and the path it was written to under the destination |
+| `file_id`, `file_name`, `parent_id` | the **original** file |
+| `storage_location_id`, `content_md5`, `content_size` | the **original's** storage location, checksum and size |
+| `copy_id` | synID of the new file - blank means no copy was made |
+| `copy_parent_id`, `copy_storage_location_id`, `copy_content_md5` | the **copy**, read back from Synapse after it was written |
+
+One row per original file, whether or not it copied. Comparing `content_md5`
+against `copy_content_md5` down the sheet is the whole verification, and a
+blank `copy_id` is a file that did not make it. The "before" manifest has the
+same columns, with the last four empty (except `copy_id`, which a resumed run
+fills in for files an earlier run already copied).
+
+Keep the run folder with the ticket: both manifests and the audit log.
 
 #### Why not `synapseutils.copy()`?
 
